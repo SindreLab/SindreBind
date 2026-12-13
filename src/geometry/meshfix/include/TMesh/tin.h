@@ -32,6 +32,7 @@
 #define _TIN_H
 
 #include "tmesh.h"
+#include <vector>
 
 namespace T_MESH
 {
@@ -737,11 +738,11 @@ class Basic_TMesh
 		//! density of the surroundings.
 		void FillHole(Edge *, bool refine = true);
 
-		//! Fills all the holes having at least 'nbe' boundary edges. If 'refine'
-		//! is true, adds inner vertices to reproduce the sampling density
-		//! of the surroundings. Returns number of holes patched.
-		//! If 'nbe' is 0 (default), all the holes are patched.
-		int fillSmallBoundaries(int nbe = 0, bool refine = true);
+		//! Fills holes having at most 'nbe' boundary edges (0: no limit).
+		//! Returns the number of attempted holes; refine optionally adds vertices.
+		//! 不细化时可输出每次尝试新增面数，0 表示该孔未补成。
+		int fillSmallBoundaries(int nbe = 0, bool refine = true,
+		                       std::vector<int>* patch_sizes = nullptr);
 
 		//! Takes a selected region and inserts inner vertices to reproduce the
 		//! sampling density of the surroundings. If 't0' is not NULL, only the

@@ -508,8 +508,9 @@ void Basic_TMesh::FillHole(Edge *e, bool refine)
 
 //// Triangulate Small Boundaries (with less than 'nbe' edges) /////
 
-int Basic_TMesh::fillSmallBoundaries(int nbe, bool refine_patches)
+int Basic_TMesh::fillSmallBoundaries(int nbe, bool refine_patches, std::vector<int>* patch_sizes)
 {
+ if (patch_sizes) patch_sizes->clear();
  if (nbe == 0) nbe = E.numels();
  Vertex *v,*w;
  Triangle *t;
@@ -551,9 +552,13 @@ int Basic_TMesh::fillSmallBoundaries(int nbe, bool refine_patches)
 
  deselectTriangles();
 
+ // 仅记录未细化的新增面数，保持原有三角化和细化行为。
+ if (patch_sizes && !refine_patches) patch_sizes->reserve(bdrs.numels());
  pct=0; FOREACHNODE(bdrs, n)
  {
-  if (TriangulateHole((Edge *)n->data) && refine_patches)
+  const int added = TriangulateHole((Edge *)n->data);
+  if (patch_sizes && !refine_patches) patch_sizes->push_back(added);
+  if (added && refine_patches)
   {
    t = (Triangle *)T.head()->data;
    refineSelectedHolePatches(t);
