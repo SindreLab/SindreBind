@@ -60,13 +60,30 @@ def cycle(i):
     v, f = tetra()
     v += i % 7
     mesh = MeshFix(v, f[:-1])
-    assert mesh.fill_holes()
+    if i % 2:
+        result = mesh.fill_holes(return_patch=True)
+        assert result["is_success"] and result["num_holes"] == 1
+        patch = result["patches"][0]
+        validate(patch["vertices"], patch["faces"])
+        boundary = patch["boundary"]
+        assert boundary.shape == (4, 3)
+        np.testing.assert_array_equal(boundary[0], boundary[-1])
+    else:
+        assert mesh.fill_holes()
     assert mesh.clean()
     assert not mesh.fill_holes()
+    assert mesh.fill_holes(return_patch=True) == {
+        "is_success": True, "num_holes": 0, "patches": {}
+    }
     assert mesh.join_components() == 0
     a, b = mesh.to_numpy()
     validate(a,b)
     assert len(b) == 4
+    if i % 2:
+        # 原生对象销毁后，返回数组仍应有效。
+        del mesh
+        validate(patch["vertices"], patch["faces"])
+        np.testing.assert_array_equal(boundary[0], boundary[-1])
 
 
 def lifetime():
@@ -132,7 +149,12 @@ def grid_case(n):
     """
     v,f = grid(n)
     mesh = MeshFix(v,f)
-    assert mesh.fill_holes(max_edges=3)
+    result = mesh.fill_holes(max_edges=3, return_patch=True)
+    assert result["is_success"] and result["num_holes"] == 1
+    patch = result["patches"][0]
+    validate(patch["vertices"], patch["faces"])
+    assert patch["boundary"].shape == (4, 3)
+    np.testing.assert_array_equal(patch["boundary"][0], patch["boundary"][-1])
     a,b = mesh.to_numpy()
     validate(a,b)
     assert len(b) == len(f)+1
@@ -168,13 +190,22 @@ def pathological():
         else:
             f = f[:-1]                     # open boundary
         f = f[rng.permutation(len(f))]
-        for op in ("fill", "clean", "join", "repair"):
+        for op in ("fill", "fill_patch", "clean", "join", "repair"):
             print(f"seed={seed} operation={op}", flush=True)
             calls += 1
             try:
                 mesh = MeshFix(v,f)
                 if op == "fill":
                     mesh.fill_holes(max_edges=12)
+                elif op == "fill_patch":
+                    result = mesh.fill_holes(max_edges=12, return_patch=True)
+                    assert result["num_holes"] == len(result["patches"])
+                    for patch in result["patches"].values():
+                        validate(patch["vertices"], patch["faces"])
+                        boundary = patch["boundary"]
+                        assert boundary.ndim == 2 and boundary.shape[1] == 3
+                        assert len(boundary) >= 4 and np.isfinite(boundary).all()
+                        np.testing.assert_array_equal(boundary[0], boundary[-1])
                 elif op == "clean":
                     mesh.clean()
                 elif op == "join":
