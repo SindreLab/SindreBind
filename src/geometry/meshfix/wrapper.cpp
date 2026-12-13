@@ -484,8 +484,8 @@ public:
         py::tuple patch;
         if (fill(mesh, max_edges, &patch)) return patch;
         return py::make_tuple(
-            py::array_t<double>({py::ssize_t(0), py::ssize_t(3)}),
-            py::array_t<int>({py::ssize_t(0), py::ssize_t(3)}));
+            py::array_t<double>(py::array::ShapeContainer{0, 3}),
+            py::array_t<int>(py::array::ShapeContainer{0, 3}));
     }
 
     // 删除小连通组件。
