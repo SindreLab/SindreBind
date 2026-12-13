@@ -185,9 +185,12 @@ static py::dict patch_arrays(Node*& node, const Basic_TMesh::HolePatch& record) 
         if (!node) throw std::runtime_error("Missing patch triangle");
         auto* t = static_cast<Triangle*>(node->data);
         node = node->next();
-        if (!IS_VISITED(t) || !t->e1 || !t->e2 || !t->e3)
+        if (!t || !IS_VISITED(t) || !t->e1 || !t->e2 || !t->e3)
             throw std::runtime_error("Invalid patch triangle topology");
         std::array<Vertex*, 3> corners{t->v1(), t->v2(), t->v3()};
+        if (!corners[0] || !corners[1] || !corners[2] ||
+            corners[0] == corners[1] || corners[1] == corners[2] || corners[0] == corners[2])
+            throw std::runtime_error("Invalid patch triangle vertices");
         std::array<int, 3> face{};
         for (size_t j = 0; j < corners.size(); ++j) {
             auto [it, inserted] = indices.emplace(corners[j], static_cast<int>(ptrs.size()));
@@ -403,18 +406,24 @@ static bool fill(Basic_TMesh& mesh, int max_edges, py::dict* result = nullptr) {
         try {
             mesh.fillSmallBoundaries(max_edges, false, result ? &records : nullptr);
             if (result) {
+                // 先验证原生计数，再访问链表节点，避免异常计数导致越界。
+                const int added = mesh.T.numels() - before;
+                int expected = 0;
+                for (const auto& record : records) {
+                    if (record.face_count < 0 || record.face_count > added - expected)
+                        throw std::runtime_error("Invalid patch triangle count");
+                    expected += record.face_count;
+                }
+                if (expected != added)
+                    throw std::runtime_error("Patch triangle count mismatch");
                 // 原生新增面插入链表头，按尝试顺序逆向提取各孔的独立曲面。
                 Node* node = mesh.T.head();
                 std::vector<py::dict> patches;
                 patches.reserve(records.size());
-                int total = 0;
                 for (auto it = records.rbegin(); it != records.rend(); ++it) {
                     if (it->face_count == 0) continue;
                     patches.push_back(patch_arrays(node, *it));
-                    total += it->face_count;
                 }
-                if (total != mesh.T.numels() - before)
-                    throw std::runtime_error("Patch triangle count mismatch");
                 py::dict by_hole;
                 for (size_t i = 0; i < patches.size(); ++i)
                     by_hole[py::int_(i)] = patches[patches.size() - 1 - i];

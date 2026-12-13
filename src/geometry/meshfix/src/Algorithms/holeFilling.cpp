@@ -558,25 +558,35 @@ int Basic_TMesh::fillSmallBoundaries(int nbe, bool refine_patches, std::vector<H
  {
   Edge* edge = (Edge *)n->data;
   HolePatch* patch = nullptr;
+  bool valid = edge && edge->v1 && edge->v2 && !edge->isIsolated();
   if (patches && !refine_patches)
   {
    patches->emplace_back();
    patch = &patches->back();
-   if (edge->isOnBoundary())
+   if (valid && edge->isOnBoundary())
    {
     // 与 TriangulateHole 使用相同的边界遍历顺序，在拓扑改变前复制坐标。
+    // 空指针、过长循环及不闭合环不得进入原生三角化。
     Vertex* first = edge->v1;
     Vertex* current = first;
+    const auto limit = static_cast<size_t>(V.numels());
     do
     {
+     if (!current || !current->e0 || patch->boundary.size() >= limit)
+     {
+      valid = false;
+      break;
+     }
      patch->boundary.push_back({static_cast<double>(current->x),
                                 static_cast<double>(current->y),
                                 static_cast<double>(current->z)});
      current = current->nextOnBoundary();
     } while (current != first);
+    valid = valid && patch->boundary.size() >= 3;
    }
+   else valid = false;
   }
-  const int added = TriangulateHole(edge);
+  const int added = valid ? TriangulateHole(edge) : 0;
   if (patch) patch->face_count = added;
   if (added && refine_patches)
   {
