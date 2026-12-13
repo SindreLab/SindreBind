@@ -565,24 +565,22 @@ int Basic_TMesh::fillSmallBoundaries(int nbe, bool refine_patches, std::vector<H
    patch = &patches->back();
    if (valid && edge->isOnBoundary())
    {
-    // 与 TriangulateHole 使用相同的边界遍历顺序，在拓扑改变前复制坐标。
+    // 三角化前验证边界长度；最终索引由新增面真实拓扑导出。
     // 空指针、过长循环及不闭合环不得进入原生三角化。
     Vertex* first = edge->v1;
     Vertex* current = first;
-    const auto limit = static_cast<size_t>(V.numels());
+    const int limit = V.numels();
     do
     {
-     if (!current || !current->e0 || patch->boundary.size() >= limit)
+     if (!current || !current->e0 || patch->boundary_size >= limit)
      {
       valid = false;
       break;
      }
-     patch->boundary.push_back({static_cast<double>(current->x),
-                                static_cast<double>(current->y),
-                                static_cast<double>(current->z)});
+     ++patch->boundary_size;
      current = current->nextOnBoundary();
     } while (current != first);
-    valid = valid && patch->boundary.size() >= 3;
+    valid = valid && patch->boundary_size >= 3;
    }
    else valid = false;
   }

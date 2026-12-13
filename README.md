@@ -67,15 +67,14 @@ v, f = mesh.to_numpy()
 ```python
 mesh = MeshFix(vertices, faces)
 result = mesh.fill_holes(return_patch=True)
+v, f = result["vertices"], result["faces"]
 for hole_id, patch in result["patches"].items():
-    patch_v, patch_f = patch["vertices"], patch["faces"]
-    boundary = patch["boundary"]  # 补洞前有序闭合边界线
-v, f = mesh.to_numpy()  # 同一次补洞后的完整网格
+    patch_faces = f[patch["face_indices"]]  # 完整网格中的三角面
+    boundary = v[patch["boundary_indices"]]  # 有序闭合边界线
 ```
 
-结果字典包含 `is_success`（本次所有尝试的孔均成功）、`num_holes`（成功补洞数量）和 `patches`（按成功顺序从 0 编号的曲面字典）。每个曲面包含独立 float64 顶点、int32 零基三角面及 `boundary`（float64 `(N+1, 3)` 补洞前的有序闭合边界坐标，首尾重复，不重采样或平滑，起点不固定）。孔编号仅在本次调用有效。无符合条件的孔时返回 `{"is_success": True, "num_holes": 0, "patches": {}}`，部分失败时保留成功曲面并返回 `is_success=False`。超过边数限制而跳过的孔不计为失败；不保证全部孔洞已填好。
+结果包含完整网格快照 `vertices`（float64）、`faces`（int32）以及 `is_success`、`num_holes`、`patches`。每孔仅包含一维 int32 `face_indices`（新增面行索引）和 `boundary_indices`（有序边界顶点索引，首尾重复，沿新增面朝向，从最小全局索引开始）。索引仅对应本次完整网格快照，不对应输入或后续网格。快照独立于原生对象。无符合条件的孔时 is_success=True、num_holes=0、patches={}；部分失败保留成功孔。超过边数限制而跳过的孔不计为失败。
 
-补洞曲面的坐标及面朝向与此时完整网格一致，后续 `clean()` 或 `repair()` 可能修改网格几何。
 - `remove_small_components(min_area=None)`：按面积阈值删除组件；默认只保留面数最大的组件。
 - `join_components(max_distance=0.5)`：仅连接不同组件的边界；采用精确的组件感知 KD-tree 搜索。
 - `clean()`：运行原生退化面和自相交清理，返回是否达到原生清理目标。

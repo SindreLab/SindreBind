@@ -164,62 +164,79 @@ static py::tuple to_arrays(Basic_TMesh& mesh) {
     }
     Node* n; Triangle* t; size_t i = 0;
     FOREACHVTTRIANGLE((&mesh.T), t, n) {
-        if (!t->e1 || !t->e2 || !t->e3) throw std::runtime_error("Invalid triangle topology");
+        if (!t || !t->e1 || !t->e2 || !t->e3) throw std::runtime_error("Invalid triangle topology");
         f(i,0) = indices.at(t->v1()); f(i,1) = indices.at(t->v2()); f(i,2) = indices.at(t->v3()); ++i;
     }
     return py::make_tuple(vertices, faces);
 }
-// 导出单孔新增面，按首次引用顺序紧凑重建顶点索引。
+// 从本次完整网格快照提取单孔新增面和有序边界的全局索引。
 //
 // Args:
-//     node: 当前孔洞的首个新增面节点，导出后前移至下一孔。
-//     record: 本孔新增面数及补洞前的有序边界坐标。
+//     node: 当前孔的首个新增面节点，导出后前移至下一孔。
+//     first_face: 本孔在完整三角面数组中的起始索引。
+//     record: 本孔新增面数与三角化前边界长度。
+//     faces: 与原生三角面链表顺序一致的完整快照。
 //
 // Returns:
-//     包含独立 float64 顶点、int32 零基面和闭合有序边界的字典。
-static py::dict patch_arrays(Node*& node, const Basic_TMesh::HolePatch& record) {
-    std::unordered_map<Vertex*, int> indices;
-    std::vector<Vertex*> ptrs;
-    std::vector<std::array<int, 3>> triangles;
+//     独立 int32 face_indices 和 boundary_indices 数组，边界首尾重复。
+//
+// Raises:
+//     std::runtime_error: 新增面标记或边界拓扑不一致。
+static py::dict patch_indices(Node*& node, int first_face,
+                              const Basic_TMesh::HolePatch& record,
+                              const py::array_t<int>& faces) {
+    auto f = faces.unchecked<2>();
+    if (first_face < 0 || record.face_count <= 0 ||
+        first_face > f.shape(0) || record.face_count > f.shape(0) - first_face)
+        throw std::runtime_error("Invalid patch face range");
+    py::array_t<int> face_indices(record.face_count);
+    auto ids = face_indices.mutable_unchecked<1>();
+    // 无向边键保存引用次数和有向符号；共享内边必须方向相反。
+    std::map<std::pair<int, int>, std::pair<int, int>> edges;
     for (int i = 0; i < record.face_count; ++i) {
         if (!node) throw std::runtime_error("Missing patch triangle");
         auto* t = static_cast<Triangle*>(node->data);
         node = node->next();
         if (!t || !IS_VISITED(t) || !t->e1 || !t->e2 || !t->e3)
             throw std::runtime_error("Invalid patch triangle topology");
-        std::array<Vertex*, 3> corners{t->v1(), t->v2(), t->v3()};
-        if (!corners[0] || !corners[1] || !corners[2] ||
-            corners[0] == corners[1] || corners[1] == corners[2] || corners[0] == corners[2])
-            throw std::runtime_error("Invalid patch triangle vertices");
-        std::array<int, 3> face{};
-        for (size_t j = 0; j < corners.size(); ++j) {
-            auto [it, inserted] = indices.emplace(corners[j], static_cast<int>(ptrs.size()));
-            if (inserted) ptrs.push_back(corners[j]);
-            face[j] = it->second;
+        const int row = first_face + i;
+        ids(i) = row;
+        for (int j = 0; j < 3; ++j) {
+            const int a = f(row, j), b = f(row, (j+1)%3);
+            if (a == b) throw std::runtime_error("Degenerate patch edge");
+            auto& entry = edges[{std::min(a,b), std::max(a,b)}];
+            ++entry.first;
+            entry.second += a < b ? 1 : -1;
         }
-        triangles.push_back(face);
     }
-    py::array_t<double> vertices({static_cast<py::ssize_t>(ptrs.size()), py::ssize_t(3)});
-    py::array_t<int> faces({static_cast<py::ssize_t>(triangles.size()), py::ssize_t(3)});
-    auto v = vertices.mutable_unchecked<2>(); auto f = faces.mutable_unchecked<2>();
-    for (size_t i = 0; i < ptrs.size(); ++i) {
-        v(i,0) = ptrs[i]->x; v(i,1) = ptrs[i]->y; v(i,2) = ptrs[i]->z;
+    std::map<int,int> next, incoming;
+    for (const auto& [edge, info] : edges) {
+        if (info.first == 2 && info.second == 0) continue;
+        if (info.first != 1 || std::abs(info.second) != 1)
+            throw std::runtime_error("Nonmanifold or unoriented patch edge");
+        const int a = info.second > 0 ? edge.first : edge.second;
+        const int b = info.second > 0 ? edge.second : edge.first;
+        if (!next.emplace(a,b).second || !incoming.emplace(b,a).second)
+            throw std::runtime_error("Branched patch boundary");
     }
-    for (size_t i = 0; i < triangles.size(); ++i)
-        for (size_t j = 0; j < 3; ++j) f(i,j) = triangles[i][j];
-    if (record.boundary.size() < 3)
-        throw std::runtime_error("Invalid patch boundary");
-    // 首尾点重复，直接返回可绘制的闭合有序折线。
-    py::array_t<double> boundary(py::array::ShapeContainer{
-        static_cast<py::ssize_t>(record.boundary.size() + 1), py::ssize_t(3)});
-    auto b = boundary.mutable_unchecked<2>();
-    for (size_t i = 0; i <= record.boundary.size(); ++i)
-        for (size_t j = 0; j < 3; ++j)
-            b(i,j) = record.boundary[i % record.boundary.size()][j];
+    if (record.boundary_size < 3 || next.size() != static_cast<size_t>(record.boundary_size))
+        throw std::runtime_error("Patch boundary size mismatch");
+    py::array_t<int> boundary_indices(static_cast<py::ssize_t>(next.size()+1));
+    auto boundary = boundary_indices.mutable_unchecked<1>();
+    const int first = next.begin()->first;
+    int current = first;
+    for (size_t i = 0; i < next.size(); ++i) {
+        auto it = next.find(current);
+        if (it == next.end() || (i && current == first))
+            throw std::runtime_error("Invalid patch boundary cycle");
+        boundary(i) = current;
+        current = it->second;
+    }
+    if (current != first) throw std::runtime_error("Unclosed patch boundary");
+    boundary(next.size()) = first;
     py::dict patch;
-    patch["vertices"] = vertices;
-    patch["faces"] = faces;
-    patch["boundary"] = boundary;
+    patch["face_indices"] = face_indices;
+    patch["boundary_indices"] = boundary_indices;
     return patch;
 }
 
@@ -416,13 +433,20 @@ static bool fill(Basic_TMesh& mesh, int max_edges, py::dict* result = nullptr) {
                 }
                 if (expected != added)
                     throw std::runtime_error("Patch triangle count mismatch");
-                // 原生新增面插入链表头，按尝试顺序逆向提取各孔的独立曲面。
+                // 导出一次完整快照，新增面与该快照共享同一索引空间。
+                const auto snapshot = to_arrays(mesh);
+                (*result)["vertices"] = snapshot[0];
+                (*result)["faces"] = snapshot[1];
+                const auto faces = snapshot[1].cast<py::array_t<int>>();
+                // 原生新增面插入链表头，按尝试顺序逆向提取各孔索引。
                 Node* node = mesh.T.head();
+                int first_face = 0;
                 std::vector<py::dict> patches;
                 patches.reserve(records.size());
                 for (auto it = records.rbegin(); it != records.rend(); ++it) {
                     if (it->face_count == 0) continue;
-                    patches.push_back(patch_arrays(node, *it));
+                    patches.push_back(patch_indices(node, first_face, *it, faces));
+                    first_face += it->face_count;
                 }
                 py::dict by_hole;
                 for (size_t i = 0; i < patches.size(); ++i)
@@ -439,6 +463,9 @@ static bool fill(Basic_TMesh& mesh, int max_edges, py::dict* result = nullptr) {
         mesh.deselectTriangles();
         mesh.eulerUpdate();
     } else if (result) {
+        const auto snapshot = to_arrays(mesh);
+        (*result)["vertices"] = snapshot[0];
+        (*result)["faces"] = snapshot[1];
         (*result)["is_success"] = py::bool_(true);
         (*result)["num_holes"] = py::int_(0);
         (*result)["patches"] = py::dict();
@@ -514,7 +541,7 @@ public:
     //
     // Args:
     //     max_edges: 非负边数上限，0 不限制。
-    //     return_patch: 是否返回本次新增曲面。
+    //     return_patch: 是否返回完整网格快照及本次新增面与边界索引。
     //
     // Returns:
     //     默认返回是否新增三角面；开启时返回逐孔补洞结果字典。
@@ -635,25 +662,26 @@ Raises:
 
 Args:
     max_edges: 非负边数上限，0 不限制。
-    return_patch: True 时返回本次补洞的新增曲面。
+    return_patch: True 时返回完整网格快照及逐孔索引。
 
 Returns:
     默认返回 bool，表示是否新增三角面。
     return_patch=True 时返回字典：
-        is_success: 是否所有本次符合原生补洞条件并尝试的孔均成功。
+        vertices: 补洞后的完整 float64 顶点数组。
+        faces: 补洞后的完整 int32 三角面数组。
+        is_success: 本次符合条件且尝试的孔是否均成功。
         num_holes: 成功补洞数量。
-        patches: 按本次成功顺序从 0 编号的字典，每个孔包含独立的
-            vertices (float64)、faces (int32 零基索引) 以及 boundary
-            (float64, (N+1, 3)，补洞前按边界顺序排列的闭合折线，
-            首尾坐标相同) 数组。
+        patches: 按本次成功顺序从 0 编号，每孔包含：
+            face_indices: int32 一维数组，新增面在 faces 中的行索引。
+            boundary_indices: int32 一维数组，闭合边界在 vertices 中的索引，
+                首尾重复，沿新增面朝向排列，从最小全局索引开始。
     无符合条件的孔时 is_success=True，num_holes=0，patches={}。
-    部分失败时保留成功曲面；不保证整个网格封闭。
+    部分失败保留成功孔；不保证整个网格封闭。
 
 Notes:
-    曲面与本次补洞后的网格坐标及面朝向一致，数组独立。
-    孔编号仅在本次调用有效；因 max_edges 跳过的孔不计为失败。
-    boundary 不做重采样或平滑，方向为原生边界遍历方向，起点不固定。
-    后续清理或修复可能改变网格几何。
+    索引仅对应同一返回字典的快照，不对应输入或后续修改的网格。
+    快照独立于原生对象；不复制每孔几何，不使用坐标匹配。
+    因 max_edges 跳过的孔不计为失败。
 
 Raises:
     ValueError: 输入形状、索引或参数无效时。)doc")
