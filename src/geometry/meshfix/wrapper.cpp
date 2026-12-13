@@ -169,6 +169,41 @@ static py::tuple to_arrays(Basic_TMesh& mesh) {
     }
     return py::make_tuple(vertices, faces);
 }
+// 导出当前选中的补洞面，按首次引用顺序紧凑重建顶点索引。
+//
+// Args:
+//     mesh: 已标记新增三角面的原生网格。
+//
+// Returns:
+//     独立 float64 顶点和 int32 零基面数组；无新增面时均为 (0, 3)。
+static py::tuple patch_arrays(Basic_TMesh& mesh) {
+    std::unordered_map<Vertex*, int> indices;
+    std::vector<Vertex*> ptrs;
+    std::vector<std::array<int, 3>> triangles;
+    Node* n; Triangle* t;
+    FOREACHVTTRIANGLE((&mesh.T), t, n) {
+        if (!IS_VISITED(t)) continue;
+        if (!t->e1 || !t->e2 || !t->e3) throw std::runtime_error("Invalid patch triangle topology");
+        std::array<Vertex*, 3> corners{t->v1(), t->v2(), t->v3()};
+        std::array<int, 3> face{};
+        for (size_t j = 0; j < corners.size(); ++j) {
+            auto [it, inserted] = indices.emplace(corners[j], static_cast<int>(ptrs.size()));
+            if (inserted) ptrs.push_back(corners[j]);
+            face[j] = it->second;
+        }
+        triangles.push_back(face);
+    }
+    py::array_t<double> vertices({static_cast<py::ssize_t>(ptrs.size()), py::ssize_t(3)});
+    py::array_t<int> faces({static_cast<py::ssize_t>(triangles.size()), py::ssize_t(3)});
+    auto v = vertices.mutable_unchecked<2>(); auto f = faces.mutable_unchecked<2>();
+    for (size_t i = 0; i < ptrs.size(); ++i) {
+        v(i,0) = ptrs[i]->x; v(i,1) = ptrs[i]->y; v(i,2) = ptrs[i]->z;
+    }
+    for (size_t i = 0; i < triangles.size(); ++i)
+        for (size_t j = 0; j < 3; ++j) f(i,j) = triangles[i][j];
+    return py::make_tuple(vertices, faces);
+}
+
 // 使用并查集计算各顶点所属连通组件。
 //
 // Args:
@@ -336,21 +371,34 @@ static int join_components(Basic_TMesh& mesh, double threshold) {
 // Args:
 //     mesh: 原地修改的网格。
 //     max_edges: 非负边数上限，0 表示不限制。
+//     patch: 非空时输出本次新增曲面的独立数组；无新增面时由调用方返回空数组。
 //
 // Returns:
 //     三角面数量增加时为 true。
 //
 // Raises:
 //     py::value_error: 输入形状、索引或参数无效时。
-static bool fill(Basic_TMesh& mesh, int max_edges) {
+static bool fill(Basic_TMesh& mesh, int max_edges, py::tuple* patch = nullptr) {
     if (max_edges < 0) throw py::value_error("max_edges must be nonnegative");
     if (!mesh.T.numels() || !mesh.boundaries()) return false;
     const int before = mesh.T.numels();
     mesh.deselectTriangles(); // Never inherit native selection from another operation.
     mesh.fillSmallBoundaries(max_edges, false);
+    const bool added = mesh.T.numels() > before;
+    // TriangulateHole 标记成功新增的面，失败时回滚该孔的新增面。
+    // 在清除原生标记前导出，避免依赖输入面索引或坐标匹配。
+    if (patch && added) {
+        try {
+            *patch = patch_arrays(mesh);
+        } catch (...) {
+            mesh.deselectTriangles();
+            mesh.eulerUpdate();
+            throw;
+        }
+    }
     mesh.deselectTriangles();
     mesh.eulerUpdate();
-    return mesh.T.numels() > before; // The native return counts attempted holes.
+    return added; // The native return counts attempted holes.
 }
 
 // 校验并复制输入数组，不建立原生拓扑。
@@ -421,15 +469,23 @@ public:
     //
     // Args:
     //     max_edges: 非负边数上限，0 不限制。
+    //     return_patch: 是否返回本次新增曲面。
     //
     // Returns:
-    //     新增三角面时为 true；不保证全部孔洞已填补。
+    //     默认返回是否新增三角面；开启时返回独立顶点和面数组。
+    //     不保证全部孔洞已填补。
     //
     // Raises:
     //     py::value_error: 输入形状、索引或参数无效时。
-    bool fill_holes(int max_edges) {
+    py::object fill_holes(int max_edges, bool return_patch) {
         if (max_edges < 0) throw py::value_error("max_edges must be nonnegative");
-        return fill(native(), max_edges);
+        auto& mesh = native();
+        if (!return_patch) return py::bool_(fill(mesh, max_edges));
+        py::tuple patch;
+        if (fill(mesh, max_edges, &patch)) return patch;
+        return py::make_tuple(
+            py::array_t<double>({py::ssize_t(0), py::ssize_t(3)}),
+            py::array_t<int>({py::ssize_t(0), py::ssize_t(3)}));
     }
 
     // 删除小连通组件。
@@ -499,7 +555,7 @@ public:
         if (!remove && !holes && !cleanup && !connect) return;
         if (connect) join(threshold);
         if (remove) remove_small_components(py::none());
-        if (holes) fill_holes(0);
+        if (holes) fill(native(), 0);
         if (cleanup && !clean())
             throw std::runtime_error("Mesh cleaning could not resolve all intersections/degeneracies");
     }
@@ -531,13 +587,23 @@ Returns:
 Raises:
     RuntimeError: 原生操作失败时。)doc")
         .def("fill_holes", &MeshFix::fill_holes, py::arg("max_edges")=0,
-             R"doc(填补满足边界边数限制的孔洞。
+             py::kw_only(), py::arg("return_patch")=false,
+             R"doc(填补满足边界边数限制的孔洞，原地更新网格。
 
 Args:
     max_edges: 非负边数上限，0 不限制。
+    return_patch: True 时返回本次补洞的新增曲面。
 
 Returns:
-    新增三角面时为 true；不保证全部孔洞已填补。
+    默认返回 bool，表示是否新增三角面。
+    return_patch=True 时返回 (patch_v, patch_f)，分别为 float64 顶点和
+    int32 零基三角面数组，仅包含本次新增面及其引用顶点。
+    无新增面时两个数组形状均为 (0, 3)。
+    不保证全部孔洞已填补。
+
+Notes:
+    曲面与本次补洞后的网格坐标及面朝向一致，数组独立。
+    后续清理或修复可能改变网格几何。
 
 Raises:
     ValueError: 输入形状、索引或参数无效时。)doc")
