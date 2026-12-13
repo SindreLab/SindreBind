@@ -173,15 +173,15 @@ static py::tuple to_arrays(Basic_TMesh& mesh) {
 //
 // Args:
 //     node: 当前孔洞的首个新增面节点，导出后前移至下一孔。
-//     count: 本孔实际新增的三角面数量。
+//     record: 本孔新增面数及补洞前的有序边界坐标。
 //
 // Returns:
-//     包含独立 float64 顶点和 int32 零基面数组的字典。
-static py::dict patch_arrays(Node*& node, int count) {
+//     包含独立 float64 顶点、int32 零基面和闭合有序边界的字典。
+static py::dict patch_arrays(Node*& node, const Basic_TMesh::HolePatch& record) {
     std::unordered_map<Vertex*, int> indices;
     std::vector<Vertex*> ptrs;
     std::vector<std::array<int, 3>> triangles;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < record.face_count; ++i) {
         if (!node) throw std::runtime_error("Missing patch triangle");
         auto* t = static_cast<Triangle*>(node->data);
         node = node->next();
@@ -204,9 +204,19 @@ static py::dict patch_arrays(Node*& node, int count) {
     }
     for (size_t i = 0; i < triangles.size(); ++i)
         for (size_t j = 0; j < 3; ++j) f(i,j) = triangles[i][j];
+    if (record.boundary.size() < 3)
+        throw std::runtime_error("Invalid patch boundary");
+    // 首尾点重复，直接返回可绘制的闭合有序折线。
+    py::array_t<double> boundary(py::array::ShapeContainer{
+        static_cast<py::ssize_t>(record.boundary.size() + 1), py::ssize_t(3)});
+    auto b = boundary.mutable_unchecked<2>();
+    for (size_t i = 0; i <= record.boundary.size(); ++i)
+        for (size_t j = 0; j < 3; ++j)
+            b(i,j) = record.boundary[i % record.boundary.size()][j];
     py::dict patch;
     patch["vertices"] = vertices;
     patch["faces"] = faces;
+    patch["boundary"] = boundary;
     return patch;
 }
 
@@ -386,29 +396,29 @@ static int join_components(Basic_TMesh& mesh, double threshold) {
 //     py::value_error: 输入形状、索引或参数无效时。
 static bool fill(Basic_TMesh& mesh, int max_edges, py::dict* result = nullptr) {
     if (max_edges < 0) throw py::value_error("max_edges must be nonnegative");
-    std::vector<int> patch_sizes;
+    std::vector<Basic_TMesh::HolePatch> records;
     const int before = mesh.T.numels();
     if (before && mesh.boundaries()) {
         mesh.deselectTriangles(); // Never inherit native selection from another operation.
         try {
-            mesh.fillSmallBoundaries(max_edges, false, result ? &patch_sizes : nullptr);
+            mesh.fillSmallBoundaries(max_edges, false, result ? &records : nullptr);
             if (result) {
                 // 原生新增面插入链表头，按尝试顺序逆向提取各孔的独立曲面。
                 Node* node = mesh.T.head();
                 std::vector<py::dict> patches;
-                patches.reserve(patch_sizes.size());
+                patches.reserve(records.size());
                 int total = 0;
-                for (auto it = patch_sizes.rbegin(); it != patch_sizes.rend(); ++it) {
-                    if (*it == 0) continue;
+                for (auto it = records.rbegin(); it != records.rend(); ++it) {
+                    if (it->face_count == 0) continue;
                     patches.push_back(patch_arrays(node, *it));
-                    total += *it;
+                    total += it->face_count;
                 }
                 if (total != mesh.T.numels() - before)
                     throw std::runtime_error("Patch triangle count mismatch");
                 py::dict by_hole;
                 for (size_t i = 0; i < patches.size(); ++i)
                     by_hole[py::int_(i)] = patches[patches.size() - 1 - i];
-                (*result)["is_success"] = py::bool_(patches.size() == patch_sizes.size());
+                (*result)["is_success"] = py::bool_(patches.size() == records.size());
                 (*result)["num_holes"] = py::int_(patches.size());
                 (*result)["patches"] = by_hole;
             }
@@ -624,13 +634,16 @@ Returns:
         is_success: 是否所有本次符合原生补洞条件并尝试的孔均成功。
         num_holes: 成功补洞数量。
         patches: 按本次成功顺序从 0 编号的字典，每个孔包含独立的
-            vertices (float64) 和 faces (int32 零基索引) 数组。
+            vertices (float64)、faces (int32 零基索引) 以及 boundary
+            (float64, (N+1, 3)，补洞前按边界顺序排列的闭合折线，
+            首尾坐标相同) 数组。
     无符合条件的孔时 is_success=True，num_holes=0，patches={}。
     部分失败时保留成功曲面；不保证整个网格封闭。
 
 Notes:
     曲面与本次补洞后的网格坐标及面朝向一致，数组独立。
     孔编号仅在本次调用有效；因 max_edges 跳过的孔不计为失败。
+    boundary 不做重采样或平滑，方向为原生边界遍历方向，起点不固定。
     后续清理或修复可能改变网格几何。
 
 Raises:

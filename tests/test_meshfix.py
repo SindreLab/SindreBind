@@ -75,6 +75,10 @@ def test_fill_holes_return_patch(tetra, max_edges, expected_faces):
     if expected_faces:
         patch = result["patches"][0]
         patch_v, patch_f = patch["vertices"], patch["faces"]
+        boundary = patch["boundary"]
+        assert boundary.dtype == np.float64 and boundary.shape == (4, 3)
+        np.testing.assert_array_equal(boundary[0], boundary[-1])
+        assert {tuple(p) for p in boundary[:-1]} == {tuple(p) for p in v[f[-1]]}
         assert patch_v.dtype == np.float64 and patch_f.dtype == np.int32
         assert patch_v.shape == (3, 3) and patch_f.shape == (1, 3)
         assert set(patch_f.ravel()) == set(range(len(patch_v)))
@@ -82,8 +86,11 @@ def test_fill_holes_return_patch(tetra, max_edges, expected_faces):
         for triangle in patch_v[patch_f]:
             assert any(np.array_equal(triangle, np.roll(other, shift, axis=0))
                        for other in full_v[full_f] for shift in range(3))
+        saved_boundary = boundary.copy()
         patch_v[:] = -100
         patch_f[:] = -1
+        np.testing.assert_array_equal(boundary, saved_boundary)
+        boundary[:] = -200
         np.testing.assert_array_equal(mesh.to_numpy()[0], full_v)
         np.testing.assert_array_equal(mesh.to_numpy()[1], full_f)
     assert mesh.fill_holes(max_edges, return_patch=True) == {
@@ -132,6 +139,18 @@ def test_fill_holes_patch_multiple_boundaries(tetra):
         expected = v[f[-1]] if len(patch_f) == 1 else pyramid[:4]
         assert len(patch_f) == len(expected) - 2
         assert {tuple(p) for p in patch_v} == {tuple(p) for p in expected}
+        boundary = patch["boundary"]
+        assert boundary.dtype == np.float64 and boundary.shape == (len(expected) + 1, 3)
+        np.testing.assert_array_equal(boundary[0], boundary[-1])
+        assert {tuple(p) for p in boundary[:-1]} == {tuple(p) for p in expected}
+        # 有序边界的相邻点必须与补洞曲面的全部外缘边一一对应，不能包含内部对角线。
+        edge_counts = {}
+        for face in patch_v[patch_f]:
+            for i in range(3):
+                edge = frozenset((tuple(face[i]), tuple(face[(i+1) % 3])))
+                edge_counts[edge] = edge_counts.get(edge, 0) + 1
+        actual = {frozenset((tuple(a), tuple(b))) for a, b in zip(boundary[:-1], boundary[1:])}
+        assert actual == {edge for edge, count in edge_counts.items() if count == 1}
         for triangle in patch_v[patch_f]:
             assert any(np.array_equal(triangle, np.roll(other, shift, axis=0))
                        for other in full_v[full_f] for shift in range(3))
@@ -151,6 +170,10 @@ def test_fill_holes_patch_partial_failure(tetra):
     assert result["num_holes"] == 1
     assert list(result["patches"]) == [0]
     assert {tuple(p) for p in result["patches"][0]["vertices"]} == {tuple(p) for p in v[f[-1]]}
+    boundary = result["patches"][0]["boundary"]
+    assert boundary.shape == (4, 3)
+    np.testing.assert_array_equal(boundary[0], boundary[-1])
+    assert {tuple(p) for p in boundary[:-1]} == {tuple(p) for p in v[f[-1]]}
     assert len(mesh.to_numpy()[1]) == 5
     assert mesh.fill_holes(return_patch=True) == {
         "is_success": False, "num_holes": 0, "patches": {}

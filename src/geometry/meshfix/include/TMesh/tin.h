@@ -33,6 +33,7 @@
 
 #include "tmesh.h"
 #include <vector>
+#include <array>
 
 namespace T_MESH
 {
@@ -738,11 +739,17 @@ class Basic_TMesh
 		//! density of the surroundings.
 		void FillHole(Edge *, bool refine = true);
 
+		//! 单孔补洞记录，保存补洞前的有序边界坐标及实际新增面数。
+		struct HolePatch {
+			int face_count = 0;
+			std::vector<std::array<double, 3>> boundary;
+		};
+
 		//! Fills holes having at most 'nbe' boundary edges (0: no limit).
 		//! Returns the number of attempted holes; refine optionally adds vertices.
-		//! 不细化时可输出每次尝试新增面数，0 表示该孔未补成。
+		//! 不细化时可输出每次尝试的新增面数和补洞前有序边界，0 面表示失败。
 		int fillSmallBoundaries(int nbe = 0, bool refine = true,
-		                       std::vector<int>* patch_sizes = nullptr);
+		                       std::vector<HolePatch>* patches = nullptr);
 
 		//! Takes a selected region and inserts inner vertices to reproduce the
 		//! sampling density of the surroundings. If 't0' is not NULL, only the
