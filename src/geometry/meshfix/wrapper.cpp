@@ -613,21 +613,31 @@ public:
     //     cleanup: 是否清理退化面和自相交。
     //     connect: 是否连接组件。
     //     threshold: 最大连接距离。
+    //     return_patch: 是否返回最终网格快照及逐孔索引；仅允许补洞为最后一步。
+    //
+    // Returns:
+    //     默认 None；开启时返回与 fill_holes(return_patch=True) 相同的字典。
     //
     // Raises:
-    //     py::value_error: 输入形状、索引或参数无效时。
+    //     py::value_error: 参数无效或请求无法保证有效的补洞索引。
     //     std::runtime_error: 原生操作失败时。
     //
     // Notes:
-    //     所选操作全部关闭时不构造原生网格。
-    void repair(bool remove, bool holes, bool cleanup, bool connect, double threshold) {
+    //     清理可能删除、重建三角面并再次补洞，不能复用清理前的索引。
+    //     所有参数在任何拓扑修改之前验证。
+    py::object repair(bool remove, bool holes, bool cleanup, bool connect, double threshold,
+                      bool return_patch) {
         validate_threshold(threshold);
-        if (!remove && !holes && !cleanup && !connect) return;
+        if (return_patch && (!holes || cleanup))
+            throw py::value_error("return_patch requires fill_holes=True and clean=False; cleaning can invalidate patch indices");
+        if (!remove && !holes && !cleanup && !connect) return py::none();
         if (connect) join(threshold);
         if (remove) remove_small_components(py::none());
+        if (return_patch) return fill_holes(0, true);
         if (holes) fill(native(), 0);
         if (cleanup && !clean())
             throw std::runtime_error("Mesh cleaning could not resolve all intersections/degeneracies");
+        return py::none();
     }
 };
 
@@ -713,7 +723,7 @@ Returns:
     原生清理成功时为 true。)doc")
         .def("repair", &MeshFix::repair, py::kw_only(), py::arg("remove_small")=true,
              py::arg("fill_holes")=true, py::arg("clean")=true, py::arg("join_components")=false,
-             py::arg("join_distance_threshold")=0.5,
+             py::arg("join_distance_threshold")=0.5, py::arg("return_patch")=false,
              R"doc(按选项依次执行连接、删除组件、补洞和清理。
 
 Args:
@@ -722,11 +732,17 @@ Args:
     clean: 是否清理。
     join_components: 是否连接组件。
     join_distance_threshold: 最大连接距离。
+    return_patch: 仅 fill_holes=True 且 clean=False 时允许；返回最终网格及逐孔索引。
+
+Returns:
+    默认 None；return_patch=True 时返回与 fill_holes(return_patch=True) 一致的字典。
 
 Raises:
-    ValueError: 输入形状、索引或参数无效时。
+    ValueError: 输入、参数无效或 return_patch 与所选修复步骤冲突（修改网格前拒绝）。
     RuntimeError: 原生操作失败时。
 
 Notes:
+    clean 可能删除、重建面并再次补洞，即使 fill_holes=False 也可能改变开放边界。
+    完整清理流程不提供补洞索引；不得把清理前的索引用于最终网格。
     所选操作全部关闭时不构造原生网格。)doc");
 }

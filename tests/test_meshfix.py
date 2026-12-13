@@ -192,6 +192,69 @@ def test_fill_holes_patch_empty_and_invalid(tetra):
         mesh.remove_small_components(min_area=100)
 
 
+def test_repair_patch_requires_final_fill(tetra):
+    """拒绝会使逐孔索引失效的参数组合，且不修改对象。
+
+    Args:
+        tetra: 四面体测试网格。
+    """
+    v, f = tetra
+    # 使用孤立点确认在校验失败前没有首次原生拓扑规范化。
+    vertices = np.vstack([v, [8., 9., 10.]])
+    faces = f[:-1].copy()
+    mesh = meshfix.MeshFix(vertices, faces)
+    for options in ({"clean": True}, {"clean": False, "fill_holes": False}):
+        with pytest.raises(ValueError, match="return_patch requires"):
+            mesh.repair(return_patch=True, **options)
+        with pytest.raises(ValueError, match="return_patch requires"):
+            meshfix.mesh_fix(vertices, faces, return_patch=True, **options)
+        np.testing.assert_array_equal(mesh.to_numpy()[0], vertices)
+        np.testing.assert_array_equal(mesh.to_numpy()[1], faces)
+
+
+def test_repair_patch_after_component_removal(tetra):
+    """验证先删除小组件、最后补洞时索引属于最终网格。
+
+    Args:
+        tetra: 四面体测试网格。
+    """
+    v, f = tetra
+    vertices = np.vstack([v, v[:3] * .1 + 5])
+    faces = np.vstack([f[:-1], [[4, 5, 6]]])
+    mesh = meshfix.MeshFix(vertices, faces)
+    result = mesh.repair(clean=False, return_patch=True)
+    assert result["is_success"] and result["num_holes"] == 1
+    assert len(result["vertices"]) == len(result["faces"]) == 4
+    validate_patch_snapshot(mesh, result, 1)
+    other = meshfix.mesh_fix(vertices, faces, clean=False, return_patch=True)
+    assert other["is_success"] and other["num_holes"] == 1
+    np.testing.assert_array_equal(other["vertices"], result["vertices"])
+    np.testing.assert_array_equal(other["faces"], result["faces"])
+    for key in ("face_indices", "boundary_indices"):
+        np.testing.assert_array_equal(other["patches"][0][key], result["patches"][0][key])
+
+
+def test_patch_snapshot_after_topology_change(tetra):
+    """验证后续删除组件改变索引，但旧结果快照保持自洽。
+
+    Args:
+        tetra: 四面体测试网格。
+    """
+    v, f = tetra
+    mesh = meshfix.MeshFix(np.vstack([v, v * .1 + 5]), np.vstack([f[:-1], f[:-1]+4]))
+    result = mesh.fill_holes(return_patch=True)
+    assert result["num_holes"] == 2
+    validate_patch_snapshot(mesh, result, 2)
+    saved_faces = result["faces"].copy()
+    saved_vertices = result["vertices"].copy()
+    mesh.remove_small_components()
+    assert len(mesh.to_numpy()[1]) == 4
+    assert len(result["faces"]) == 8
+    np.testing.assert_array_equal(result["faces"], saved_faces)
+    np.testing.assert_array_equal(result["vertices"], saved_vertices)
+    assert mesh.repair() is None
+
+
 def test_default_small_mesh_repair(tetra):
     """验证默认修复。
     

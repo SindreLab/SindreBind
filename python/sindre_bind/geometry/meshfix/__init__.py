@@ -12,6 +12,8 @@ def mesh_fix(
     clean=True,
     join_components=False,
     join_distance_threshold=0.5,
+    *,
+    return_patch=False,
 ):
     """按显式选项执行网格修复。
     
@@ -23,26 +25,30 @@ def mesh_fix(
         clean: 是否清理退化面和自相交。
         join_components: 是否连接组件。
         join_distance_threshold: 组件连接距离阈值。
+        return_patch: 仅 fill_holes=True 且 clean=False 时允许；返回最终网格及逐孔索引。
     
     Returns:
-        独立的顶点和面数组。
+        默认返回独立的顶点和面数组；return_patch=True 时返回补洞快照字典，
+        其中每孔索引对应最终 vertices/faces。
     
     Raises:
-        ValueError: 输入或参数无效时。
+        ValueError: 输入无效，或请求补洞索引但清理开启/补洞关闭。
         RuntimeError: 原生修复失败时。
     
     Notes:
         按连接、删除、补洞、清理顺序运行；全部关闭时返回独立的未修改数组。
+        清理可能删除、重建三角面和再次补洞，不能保证清理前的索引有效。
     """
     mesh = MeshFix(vertices, faces)
-    mesh.repair(
+    result = mesh.repair(
         remove_small=remove_small,
         fill_holes=fill_holes,
         clean=clean,
         join_components=join_components,
         join_distance_threshold=join_distance_threshold,
+        return_patch=return_patch,
     )
-    return mesh.to_numpy()
+    return result if return_patch else mesh.to_numpy()
 
 
 __all__ = ["MeshFix", "mesh_fix"]
