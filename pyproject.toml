@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "sindre_bind"
-version = "2.0.0"
+version = "2.1.0"
 description = "Validated C++20 Python bindings for graph optimization, mesh repair, CPU geometry, and authenticated encryption"
 readme = "README.md"
 requires-python = ">=3.12"

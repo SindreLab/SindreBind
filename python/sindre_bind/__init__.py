@@ -1,7 +1,7 @@
 """Python 与 C++ 工具库的惰性加载入口。"""
 from importlib import import_module
 
-__version__ = '2.0.0'
+__version__ = '2.1.0'
 __all__ = ['crypto', 'geometry', 'optimization']
 
 
