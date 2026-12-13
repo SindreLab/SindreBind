@@ -62,7 +62,15 @@ mesh.fill_holes()                        # 仅补洞
 v, f = mesh.to_numpy()
 ```
 
-- `fill_holes(max_edges=0)`：填补边界孔洞；0 表示不限制边界边数。返回是否新增了面，不保证全部孔洞均已填好。
+- `fill_holes(max_edges=0, *, return_patch=False)`：填补边界孔洞；0 表示不限制边界边数。默认返回是否新增了面；`return_patch=True` 返回本次新增曲面的独立 `(patch_v, patch_f)` 数组（float64 顶点、int32 零基三角面），无新增面时两个数组均为 `(0, 3)`。多个孔洞的新增曲面合并返回。不保证全部孔洞均已填好。
+
+```python
+mesh = MeshFix(vertices, faces)
+patch_v, patch_f = mesh.fill_holes(return_patch=True)
+v, f = mesh.to_numpy()  # 同一次补洞后的完整网格
+```
+
+补洞曲面的坐标及面朝向与此时完整网格一致，后续 `clean()` 或 `repair()` 可能修改网格几何。
 - `remove_small_components(min_area=None)`：按面积阈值删除组件；默认只保留面数最大的组件。
 - `join_components(max_distance=0.5)`：仅连接不同组件的边界；采用精确的组件感知 KD-tree 搜索。
 - `clean()`：运行原生退化面和自相交清理，返回是否达到原生清理目标。
